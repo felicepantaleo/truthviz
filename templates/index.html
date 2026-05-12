@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Navigable Graph Visualization</title>
+    <script type="text/javascript" src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+    <style type="text/css">
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 0; display: flex; height: 100vh; overflow: hidden; background: #f0f2f5; }
+        
+        #left-panel { flex: 1; display: flex; flex-direction: column; border-right: 1px solid #ccc; position: relative; }
+        
+        #search-container { padding: 15px; background: #fff; border-bottom: 1px solid #ddd; display: flex; gap: 10px; z-index: 10; }
+        #searchNode { flex: 1; padding: 8px 12px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; }
+        #search-container button { padding: 8px 15px; background: #007bff; color: #fff; border: none; border-radius: 4px; cursor: pointer; }
+        #search-container button:hover { background: #0056b3; }
+
+        #mynetwork { flex: 1; background: #fafafa; position: relative; min-height: 100vh; }
+        
+        #sidebar { width: 420px; background: #fff; display: flex; flex-direction: column; box-shadow: -2px 0 5px rgba(0,0,0,0.1); z-index: 10; }
+        .sidebar-header { padding: 15px; background: #343a40; color: white; margin: 0; font-size: 18px; }
+        #node-details { padding: 15px; overflow-y: auto; flex: 1; }
+        
+        h3 { margin-top: 15px; margin-bottom: 10px; font-size: 16px; color: #333; border-bottom: 2px solid #eee; padding-bottom: 5px;}
+        
+        .card { background: #fff; padding: 10px; margin-bottom: 10px; border: 1px solid #ddd; border-radius: 5px; transition: 0.2s; cursor: pointer; }
+        .card:hover { border-color: #007bff; box-shadow: 0 2px 6px rgba(0,123,255,0.15); transform: translateY(-1px); }
+        .card.main-node { border-color: #28a745; cursor: default; box-shadow: none; border-width: 2px; }
+
+        table { border-collapse: collapse; width: 100%; font-size: 12px; background: #fafafa; }
+        td, th { border: 1px solid #ddd; padding: 6px; text-align: left; }
+        b { color: #0056b3; }
+
+        /* Loading Overlay */
+        #loading-overlay {
+            position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(255,255,255,0.9); z-index: 100;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+        }
+        .spinner { border: 6px solid #f3f3f3; border-top: 6px solid #007bff; border-radius: 50%; width: 50px; height: 50px; animation: spin 1s linear infinite; margin-bottom: 15px; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+
+<div id="left-panel">
+    <div id="loading-overlay">
+        <div class="spinner"></div>
+        <h2 id="loading-text">Fetching data from server...</h2>
+    </div>
+
+    <div id="search-container">
+        <input type="text" id="searchNode" placeholder="Search node by ID, label, or content (e.g. GenEvent)..." onkeyup="if(event.key === 'Enter') searchNodes()">
+        <button onclick="searchNodes()">Search</button>
+    </div>
+    <div id="mynetwork"></div>
+</div>
+
+<div id="sidebar">
+    <h2 class="sidebar-header">Node Explorer</h2>
+    <div id="node-details">
+        <p style="color: #666; text-align: center; margin-top: 50px;">Click a node on the left to see its parents and daughters.</p>
+    </div>
+</div>
+
+<script type="text/javascript">
+    let network = null;
+    let nodesDataset = new vis.DataSet();
+    let edgesDataset = new vis.DataSet();
+    let allNodes = {};
+
+    console.log("[1] Requesting /data from Flask...");
+    console.time("FetchData");
+
+    fetch('/data')
+        .then(response => response.json())
+        .then(data => {
+            console.timeEnd("FetchData");
+            console.log(`[2] Received ${data.nodes.length} nodes and ${data.edges.length} edges.`);
+            
+            document.getElementById('loading-text').innerText = "Simulating physics layout... This may take a few seconds.";
+
+            setTimeout(() => {
+                console.time("DataPrep");
+                data.nodes.forEach(n => { allNodes[n.id] = n; });
+                
+                nodesDataset.add(data.nodes.map(n => {
+                    let shape = 'box';
+                    let color = { background: '#ffffff', border: '#007bff' };
+                    let label = n.label;
+                    let font = { size: 14, color: '#333' };
+                    let size = 20;
+                    
+                    if (n.node_type === 'vertex') {
+                        shape = 'dot';
+                        label = ''; 
+                        color = { background: '#adb5bd', border: '#6c757d' };
+                        size = 8;
+                    } else if (n.node_type === 'event') {
+                        shape = 'star';
+                        color = { background: '#ffc107', border: '#d39e00' };
+                        size = 25;
+                    } else if (n.node_type === 'particle') {
+                        shape = 'ellipse';
+                        label = n.pid ? n.pid.split(' (')[0] : n.label; 
+                        
+                        if (n.status === 1 || n.status >= 60) {
+                            color = { background: '#d4edda', border: '#28a745' };
+                        } else if (n.status >= 21 && n.status <= 29) {
+                            color = { background: '#f8d7da', border: '#dc3545' };
+                            font = { size: 16, color: '#000', bold: true };
+                        } else if (n.status >= 41 && n.status <= 49) {
+                            color = { background: '#cce5ff', border: '#007bff' };
+                        } else if (n.status >= 51 && n.status <= 59) {
+                            color = { background: '#e2e3e5', border: '#6c757d' };
+                        } else {
+                            color = { background: '#fff3cd', border: '#ffc107' };
+                        }
+                    }
+
+                    return {
+                        id: n.id,
+                        label: label,
+                        // Clean, plain-text tooltip formatted with <br> for newlines
+                        title: n.hover_text ? n.hover_text.replace(/\n/g, '<br>') : '',
+                        shape: shape,
+                        color: color,
+                        font: font,
+                        size: size
+                    };
+                }));
+                
+                edgesDataset.add(data.edges.map(e => ({
+                    from: e.from,
+                    to: e.to,
+                    arrows: 'to',
+                    color: { color: '#999' }
+                })));
+                console.timeEnd("DataPrep");
+
+                var container = document.getElementById('mynetwork');
+                var networkData = { nodes: nodesDataset, edges: edgesDataset };
+                
+                console.time("VisLayout");
+                var options = {
+                    layout: {
+                        improvedLayout: false // critical for large graphs
+                        // hierarchical config has been REMOVED!
+                    },
+                    edges: { 
+                        smooth: false // Straight lines are drastically faster
+                    }, 
+                    physics: { 
+                        enabled: true,
+                        solver: 'forceAtlas2Based',
+                        forceAtlas2Based: {
+                            gravitationalConstant: -100,
+                            centralGravity: 0.01,
+                            springConstant: 0.08,
+                            springLength: 100,
+                            damping: 0.4
+                        },
+                        stabilization: {
+                            enabled: true,
+                            iterations: 200, // Pre-compute layout without hanging the browser UI forever
+                            fit: true
+                        }
+                    }, 
+                    interaction: { 
+                        hover: true,
+                        navigationButtons: true,
+                        keyboard: true
+                    }
+                };
+                
+                network = new vis.Network(container, networkData, options);
+
+                // Hide the loading overlay only once the physics engine stabilizes the free-nodes
+                network.on("stabilizationIterationsDone", function () {
+                    network.setOptions( { physics: false } ); // Turn physics off after initial layout so it doesn't drain CPU
+                });
+
+                network.on("afterDrawing", function() {
+                    console.timeEnd("VisLayout");
+                    console.log("[3] Drawing complete!");
+                    document.getElementById('loading-overlay').style.display = 'none';
+                    network.off("afterDrawing"); 
+                });
+
+                network.on("click", function (params) {
+                    if (params.nodes.length > 0) focusAndSelect(params.nodes[0]);
+                });
+
+            }, 50); 
+        });
+
+    function showNodeDetails(nodeId) {
+        var node = allNodes[nodeId];
+        if (!node) return;
+
+        var html = '<h3>Selected Node</h3>';
+        html += '<div class="card main-node">' + node.raw_html + '</div>';
+
+        var parents = edgesDataset.get({ filter: item => item.to === nodeId });
+        html += '<h3>Parents (' + parents.length + ')</h3>';
+        parents.forEach(edge => {
+            let p = allNodes[edge.from];
+            if (p) {
+                html += '<div class="card" onclick="focusAndSelect(\'' + p.id + '\')" title="Click to navigate">';
+                html += p.raw_html + '</div>';
+            }
+        });
+
+        var daughters = edgesDataset.get({ filter: item => item.from === nodeId });
+        html += '<h3>Daughters (' + daughters.length + ')</h3>';
+        daughters.forEach(edge => {
+            let d = allNodes[edge.to];
+            if (d) {
+                html += '<div class="card" onclick="focusAndSelect(\'' + d.id + '\')" title="Click to navigate">';
+                html += d.raw_html + '</div>';
+            }
+        });
+
+        document.getElementById('node-details').innerHTML = html;
+    }
+
+    function focusAndSelect(nodeId) {
+        network.selectNodes([nodeId]);
+        showNodeDetails(nodeId);
+        network.focus(nodeId, {
+            scale: 1.0,
+            animation: { duration: 400, easingFunction: 'easeInOutQuad' }
+        });
+    }
+
+    function searchNodes() {
+        var query = document.getElementById('searchNode').value.toLowerCase();
+        if (!query) return;
+        
+        var matches = nodesDataset.get({
+            filter: function(item) {
+                let node = allNodes[item.id];
+                return item.label.toLowerCase().includes(query) || 
+                       item.id.toLowerCase().includes(query) || 
+                       (node && node.raw_html.toLowerCase().includes(query));
+            }
+        });
+        
+        if (matches.length > 0) {
+            focusAndSelect(matches[0].id);
+        } else {
+            alert("No nodes found matching: " + query);
+        }
+    }
+</script>
+</body>
+</html>
